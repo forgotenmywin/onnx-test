@@ -33,10 +33,11 @@ jobs:
           }
           choco install 7zip -y --no-progress
           $sevenZip = "$env:ProgramFiles\7-Zip\7z.exe"
+          $rarPassword = 'soft98.ir'
           New-Item -ItemType Directory -Force C:\Sampler | Out-Null
-          & $sevenZip t $rar
-          if ($LASTEXITCODE -ne 0) { throw 'RAR integrity test failed. It may be damaged or password-protected.' }
-          & $sevenZip x $rar '-oC:\Sampler' -y
+          & $sevenZip t $rar "-p$rarPassword" -y
+          if ($LASTEXITCODE -ne 0) { throw 'RAR integrity test failed. Check the archive password or file integrity.' }
+          & $sevenZip x $rar '-oC:\Sampler' "-p$rarPassword" -y
           if ($LASTEXITCODE -ne 0) { throw 'RAR extraction failed.' }
 
       - name: Install MCP requirements
