@@ -10,8 +10,6 @@ jobs:
   windows:
     runs-on: windows-latest
     timeout-minutes: 360
-    env:
-      MCP_TOKEN: ${{ secrets.MCP_TOKEN }}
     steps:
       - uses: actions/checkout@v4
 
@@ -47,10 +45,6 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          if ([string]::IsNullOrWhiteSpace($env:MCP_TOKEN)) {
-            throw 'Add a repository Actions secret named MCP_TOKEN before running this workflow.'
-          }
-
           $mcpOut = Join-Path $PWD 'mcp.out.log'
           $mcpErr = Join-Path $PWD 'mcp.err.log'
           Start-Process python -ArgumentList @('-u', 'server.py') -WorkingDirectory $PWD -RedirectStandardOutput $mcpOut -RedirectStandardError $mcpErr
@@ -74,7 +68,7 @@ jobs:
           }
           if (!$url) { Get-Content $cfErr -ErrorAction SilentlyContinue; throw 'Cloudflare tunnel URL was not created.' }
 
-          "## MCP endpoint`n`n$url/mcp`n`nKeep MCP_TOKEN private. Add this URL and the Bearer token to an MCP client that supports Streamable HTTP." |
+          "## MCP endpoint`n`n$url/mcp`n`nTEST MODE: this endpoint has no authentication. Anyone with the URL can use the tools, including unrestricted PowerShell." |
             Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
 
           Write-Host "MCP endpoint: $url/mcp"
