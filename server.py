@@ -1,4 +1,3 @@
-import hmac
 import io
 import os
 import subprocess
@@ -13,11 +12,7 @@ import uvicorn
 from mcp.server import MCPServer
 from mcp.server.mcpserver import Image
 
-TOKEN = os.environ.get("MCP_TOKEN", "")
 ROOT = Path(os.environ.get("SAMPLER_ROOT", r"C:\Sampler")).resolve()
-if not TOKEN:
-    raise RuntimeError("MCP_TOKEN environment variable is required")
-
 mcp = MCPServer("Windows Sampler Agent")
 
 
@@ -117,46 +112,50 @@ def keyboard_type(text: str) -> str:
 
 @mcp.tool()
 def keyboard_press(key: str) -> str:
-    """Press an approved key or shortcut, such as enter, esc, ctrl+s, or alt+f4."""
-    allowed = {
-        "enter", "esc", "tab", "space", "backspace", "delete",
-        "up", "down", "left", "right", "home", "end", "f5",
-        "ctrl+s", "ctrl+o", "ctrl+shift+s", "alt+f4",
-    }
+    """Press any key name supported by PyAutoGUI, or a plus-separated shortcut."""
     key = key.strip().lower()
-    if key not in allowed:
-        raise ValueError(f"Key/shortcut not allowed. Choose one of: {', '.join(sorted(allowed))}")
+    if not key or len(key) > 100:
+        raise ValueError("Enter a non-empty key or shortcut (maximum 100 characters).")
     if "+" in key:
-        pyautogui.hotkey(*key.split("+"))
+        parts = [part.strip() for part in key.split("+")]
+        if any(not part for part in parts):
+            raise ValueError("Invalid key combination.")
+        pyautogui.hotkey(*parts)
     else:
         pyautogui.press(key)
     return f"Pressed {key}"
 
 
-class BearerGate:
-    """Small ASGI middleware: every MCP HTTP request requires the shared token."""
-    def __init__(self, app, token: str):
-        self.app = app
-        self.expected = f"Bearer {token}".encode("utf-8")
+@mcp.tool()
+def run_powershell(command: str, timeout_seconds: int = 0) -> dict:
+    """Run an arbitrary PowerShell command on this Windows runner and return stdout/stderr.
 
-    async def __call__(self, scope, receive, send):
-        if scope["type"] == "http" and scope.get("path") == "/mcp":
-            headers = dict(scope.get("headers", []))
-            supplied = headers.get(b"authorization", b"")
-            if not hmac.compare_digest(supplied, self.expected):
-                body = b'{"error":"unauthorized"}'
-                await send({"type": "http.response.start", "status": 401,
-                            "headers": [(b"content-type", b"application/json"),
-                                        (b"www-authenticate", b"Bearer")]})
-                await send({"type": "http.response.body", "body": body})
-                return
-        await self.app(scope, receive, send)
+    TEST MODE: commands are not restricted. The endpoint is unauthenticated, so anyone
+    who obtains its public tunnel URL can execute commands as the runner account.
+    """
+    if not command or not command.strip():
+        raise ValueError("PowerShell command cannot be empty.")
+    if timeout_seconds < 0:
+        raise ValueError("timeout_seconds must be zero (no timeout) or a positive number.")
+    completed = subprocess.run(
+        ["powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive",
+         "-ExecutionPolicy", "Bypass", "-Command", command],
+        cwd=str(ROOT) if ROOT.exists() else None,
+        capture_output=True,
+        text=True,
+        errors="replace",
+        timeout=None if timeout_seconds == 0 else timeout_seconds,
+        check=False,
+    )
+    return {
+        "exit_code": completed.returncode,
+        "stdout": completed.stdout[-50000:],
+        "stderr": completed.stderr[-20000:],
+        "timed_out": False,
+    }
 
 
-app = BearerGate(
-    mcp.streamable_http_app(host="0.0.0.0", stateless_http=True),
-    TOKEN,
-)
+app = mcp.streamable_http_app(host="0.0.0.0", stateless_http=True)
 
 if __name__ == "__main__":
     uvicorn.run(app, host="0.0.0.0", port=8000, log_level="info")
