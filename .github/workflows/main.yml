@@ -1,58 +1,80 @@
-name: Sampler ONNX Smoke Test
+name: Windows Sampler MCP
 
 on:
   workflow_dispatch:
-  push:
-    paths:
-      - ".github/workflows/test-sampler-models.yml"
-      - "scripts/test_models.py"
 
 permissions:
   contents: read
 
 jobs:
-  test:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 360
+    env:
+      MCP_TOKEN: ${{ secrets.MCP_TOKEN }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
+      - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: '3.12'
 
-      - name: Install dependencies
+      - name: Download and extract Sampler RAR
+        shell: pwsh
         run: |
-          python -m pip install --upgrade pip
-          python -m pip install onnx==1.17.0 onnxruntime==1.20.1 numpy
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $driveId = '15p2lWWx3xWx-8SthasWbFbyj284FY0Ph'
+          $rar = "$env:TEMP\Sampler.rar"
+          python -m pip install --upgrade gdown
+          gdown "https://drive.google.com/uc?id=$driveId" -O $rar
+          if (!(Test-Path $rar) -or (Get-Item $rar).Length -lt 100MB) {
+            throw 'Sampler RAR download failed or file is unexpectedly small.'
+          }
+          choco install 7zip -y --no-progress
+          $sevenZip = "$env:ProgramFiles\7-Zip\7z.exe"
+          New-Item -ItemType Directory -Force C:\Sampler | Out-Null
+          & $sevenZip t $rar
+          if ($LASTEXITCODE -ne 0) { throw 'RAR integrity test failed. It may be damaged or password-protected.' }
+          & $sevenZip x $rar '-oC:\Sampler' -y
+          if ($LASTEXITCODE -ne 0) { throw 'RAR extraction failed.' }
 
-      - name: Download Sampler model archive
+      - name: Install MCP requirements
+        run: python -m pip install -r requirements.txt
+
+      - name: Start MCP and Cloudflare tunnel
+        shell: pwsh
         run: |
-          python -m pip install gdown
-          gdown "https://drive.google.com/uc?id=135KpDpvRRI0TFyh2azzKG_recF3nAsqB" -O sampler_models.zip
-          test -s sampler_models.zip
+          $ErrorActionPreference = 'Stop'
+          if ([string]::IsNullOrWhiteSpace($env:MCP_TOKEN)) {
+            throw 'Add a repository Actions secret named MCP_TOKEN before running this workflow.'
+          }
 
-      - name: Extract models
-        run: |
-          mkdir -p models
-          python - <<'PY'
-          import zipfile
-          with zipfile.ZipFile("sampler_models.zip") as z:
-              z.extractall("models")
-          PY
+          $mcpOut = Join-Path $PWD 'mcp.out.log'
+          $mcpErr = Join-Path $PWD 'mcp.err.log'
+          Start-Process python -ArgumentList @('-u', 'server.py') -WorkingDirectory $PWD -RedirectStandardOutput $mcpOut -RedirectStandardError $mcpErr
 
-      - name: Inspect and run synthetic-input smoke tests
-        run: |
-          python scripts/test_models.py --model-root models --output-dir reports
+          $cf = Join-Path $PWD 'cloudflared.exe'
+          Invoke-WebRequest 'https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe' -OutFile $cf
+          $cfOut = Join-Path $PWD 'cloudflared.out.log'
+          $cfErr = Join-Path $PWD 'cloudflared.err.log'
+          Start-Process $cf -ArgumentList @('tunnel', '--no-autoupdate', '--url', 'http://127.0.0.1:8000') -WorkingDirectory $PWD -RedirectStandardOutput $cfOut -RedirectStandardError $cfErr
 
-      - name: Upload reports
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: sampler-onnx-smoke-test-report
-          path: |
-            reports/
-            sampler_models.zip
-          if-no-files-found: warn
+          $url = $null
+          for ($i = 0; $i -lt 60 -and !$url; $i++) {
+            foreach ($log in @($cfOut, $cfErr)) {
+              if (Test-Path $log) {
+                $match = Select-String -Path $log -Pattern 'https://[a-z0-9-]+\.trycloudflare\.com' -AllMatches |
+                  ForEach-Object { $_.Matches.Value } | Select-Object -First 1
+                if ($match) { $url = $match; break }
+              }
+            }
+            Start-Sleep -Seconds 2
+          }
+          if (!$url) { Get-Content $cfErr -ErrorAction SilentlyContinue; throw 'Cloudflare tunnel URL was not created.' }
+
+          "## MCP endpoint`n`n$url/mcp`n`nKeep MCP_TOKEN private. Add this URL and the Bearer token to an MCP client that supports Streamable HTTP." |
+            Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+
+          Write-Host "MCP endpoint: $url/mcp"
+          Start-Sleep -Seconds 18000
