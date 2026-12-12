@@ -1,0 +1,6 @@
+mcp>=2.2,<3
+uvicorn>=0.30
+psutil>=6.0
+pyautogui>=0.9.54
+Pillow>=11.0
+pyperclip>=1.9
