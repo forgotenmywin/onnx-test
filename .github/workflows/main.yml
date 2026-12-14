@@ -1,3 +1,4 @@
+
 name: Windows Sampler MCP
 
 on:
@@ -10,6 +11,7 @@ jobs:
   windows:
     runs-on: windows-latest
     timeout-minutes: 360
+
     steps:
       - uses: actions/checkout@v4
 
@@ -17,26 +19,47 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Download and extract Sampler RAR
+      - name: Download and extract Sampler ZIP
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $ProgressPreference = 'SilentlyContinue'
-          $driveId = '15p2lWWx3xWx-8SthasWbFbyj284FY0Ph'
-          $rar = "$env:TEMP\Sampler.rar"
+
+          $driveId = '1UnI1oPM2sH2G3TFKjiOp0rMc_iGA9KFO'
+          $zip = "$env:TEMP\Sampler.zip"
+
           python -m pip install --upgrade gdown
-          gdown "https://drive.google.com/uc?id=$driveId" -O $rar
-          if (!(Test-Path $rar) -or (Get-Item $rar).Length -lt 100MB) {
-            throw 'Sampler RAR download failed or file is unexpectedly small.'
+
+          gdown "https://drive.google.com/uc?id=$driveId" -O $zip
+
+          if (!(Test-Path $zip) -or (Get-Item $zip).Length -lt 100MB) {
+            throw 'Sampler ZIP download failed or file is unexpectedly small.'
           }
+
           choco install 7zip -y --no-progress
+
           $sevenZip = "$env:ProgramFiles\7-Zip\7z.exe"
-          $rarPassword = 'soft98.ir'
+
+          if (!(Test-Path $sevenZip)) {
+            throw '7-Zip executable not found.'
+          }
+
           New-Item -ItemType Directory -Force C:\Sampler | Out-Null
-          & $sevenZip t $rar "-p$rarPassword" -y
-          if ($LASTEXITCODE -ne 0) { throw 'RAR integrity test failed. Check the archive password or file integrity.' }
-          & $sevenZip x $rar '-oC:\Sampler' "-p$rarPassword" -y
-          if ($LASTEXITCODE -ne 0) { throw 'RAR extraction failed.' }
+
+          & $sevenZip t $zip -y
+
+          if ($LASTEXITCODE -ne 0) {
+            throw 'ZIP integrity test failed.'
+          }
+
+          & $sevenZip x $zip '-oC:\Sampler' -y
+
+          if ($LASTEXITCODE -ne 0) {
+            throw 'ZIP extraction failed.'
+          }
+
+          Write-Host 'Sampler ZIP extracted successfully.'
+          Write-Host 'Extraction directory: C:\Sampler'
 
       - name: Install MCP requirements
         run: python -m pip install -r requirements.txt
@@ -45,31 +68,66 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+
           $mcpOut = Join-Path $PWD 'mcp.out.log'
           $mcpErr = Join-Path $PWD 'mcp.err.log'
-          Start-Process python -ArgumentList @('-u', 'server.py') -WorkingDirectory $PWD -RedirectStandardOutput $mcpOut -RedirectStandardError $mcpErr
+
+          Start-Process python `
+            -ArgumentList @('-u', 'server.py') `
+            -WorkingDirectory $PWD `
+            -RedirectStandardOutput $mcpOut `
+            -RedirectStandardError $mcpErr
 
           $cf = Join-Path $PWD 'cloudflared.exe'
-          Invoke-WebRequest 'https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe' -OutFile $cf
+
+          Invoke-WebRequest `
+            'https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe' `
+            -OutFile $cf
+
           $cfOut = Join-Path $PWD 'cloudflared.out.log'
           $cfErr = Join-Path $PWD 'cloudflared.err.log'
-          Start-Process $cf -ArgumentList @('tunnel', '--no-autoupdate', '--url', 'http://127.0.0.1:8000') -WorkingDirectory $PWD -RedirectStandardOutput $cfOut -RedirectStandardError $cfErr
+
+          Start-Process $cf `
+            -ArgumentList @(
+              'tunnel',
+              '--no-autoupdate',
+              '--url',
+              'http://127.0.0.1:8000'
+            ) `
+            -WorkingDirectory $PWD `
+            -RedirectStandardOutput $cfOut `
+            -RedirectStandardError $cfErr
 
           $url = $null
+
           for ($i = 0; $i -lt 60 -and !$url; $i++) {
             foreach ($log in @($cfOut, $cfErr)) {
               if (Test-Path $log) {
-                $match = Select-String -Path $log -Pattern 'https://[a-z0-9-]+\.trycloudflare\.com' -AllMatches |
-                  ForEach-Object { $_.Matches.Value } | Select-Object -First 1
-                if ($match) { $url = $match; break }
+                $match = Select-String `
+                  -Path $log `
+                  -Pattern 'https://[a-z0-9-]+\.trycloudflare\.com' `
+                  -AllMatches |
+                  ForEach-Object { $_.Matches.Value } |
+                  Select-Object -First 1
+
+                if ($match) {
+                  $url = $match
+                  break
+                }
               }
             }
+
             Start-Sleep -Seconds 2
           }
-          if (!$url) { Get-Content $cfErr -ErrorAction SilentlyContinue; throw 'Cloudflare tunnel URL was not created.' }
+
+          if (!$url) {
+            Get-Content $cfErr -ErrorAction SilentlyContinue
+            throw 'Cloudflare tunnel URL was not created.'
+          }
 
           "## MCP endpoint`n`n$url/mcp`n`nTEST MODE: this endpoint has no authentication. Anyone with the URL can use the tools, including unrestricted PowerShell." |
             Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
 
           Write-Host "MCP endpoint: $url/mcp"
-          Start-Sleep -Seconds 18000
+
+          Start-Sleep -Seconds 21600
