@@ -19,48 +19,6 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Download and extract Sampler ZIP
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $ProgressPreference = 'SilentlyContinue'
-
-          $driveId = '1UnI1oPM2sH2G3TFKjiOp0rMc_iGA9KFO'
-          $zip = "$env:TEMP\Sampler.zip"
-
-          python -m pip install --upgrade gdown
-
-          gdown "https://drive.google.com/uc?id=$driveId" -O $zip
-
-          if (!(Test-Path $zip) -or (Get-Item $zip).Length -lt 100MB) {
-            throw 'Sampler ZIP download failed or file is unexpectedly small.'
-          }
-
-          choco install 7zip -y --no-progress
-
-          $sevenZip = "$env:ProgramFiles\7-Zip\7z.exe"
-
-          if (!(Test-Path $sevenZip)) {
-            throw '7-Zip executable not found.'
-          }
-
-          New-Item -ItemType Directory -Force C:\Sampler | Out-Null
-
-          & $sevenZip t $zip -y
-
-          if ($LASTEXITCODE -ne 0) {
-            throw 'ZIP integrity test failed.'
-          }
-
-          & $sevenZip x $zip '-oC:\Sampler' -y
-
-          if ($LASTEXITCODE -ne 0) {
-            throw 'ZIP extraction failed.'
-          }
-
-          Write-Host 'Sampler ZIP extracted successfully.'
-          Write-Host 'Extraction directory: C:\Sampler'
-
       - name: Install MCP requirements
         run: python -m pip install -r requirements.txt
 
